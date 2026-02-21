@@ -48,6 +48,7 @@ const Sidebar = () => {
         {user?.role === "dealer" && (
           <>
             <Link to="/dealer" className={getLinkClasses("/dealer")}>Dashboard</Link>
+            <Link to="/dealer/orders" className={getLinkClasses("/dealer/orders")}>Orders</Link>
             <Link to="/dealer/retailers" className={getLinkClasses("/dealer/retailers")}>Manage Customers</Link>
             <Link to="/dealer/products" className={getLinkClasses("/dealer/products")}>Manage Products</Link>
             <Link to="/dealer/staff" className={getLinkClasses("/dealer/staff")}>Manage Staff</Link>
