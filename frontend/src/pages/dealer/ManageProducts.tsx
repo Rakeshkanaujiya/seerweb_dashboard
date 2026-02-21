@@ -1,11 +1,9 @@
-
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, useMemo } from "react";
 import { useNavigate } from "react-router-dom";
 import Navbar from "@/components/Navbar";
 import { useAuth } from "@/context/AuthContext";
-// import { Product } from "@/types";
 import { toast } from "sonner";
-import { Pencil, Trash2, Plus, FileUp, Upload } from "lucide-react";
+import { Pencil, Trash2, Plus, FileUp, Upload, AlertTriangle, TrendingUp, Package } from "lucide-react";
 import * as XLSX from 'xlsx';
 import { apiUrl } from "@/url";
 import Sidebar from "@/components/Sidebar";
@@ -30,24 +28,27 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-  DialogTrigger,
 } from "@/components/ui/dialog";
 import {
   ChevronLeft,
   ChevronRight,
   Download,
   ArrowUpDown,
-  Clock,
-  AlertTriangle,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import {
+  Card,
+  CardContent,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
+import { Badge } from "@/components/ui/badge";
 
-// Sample products data (would be fetched from API in production)
 const SAMPLE_PRODUCTS: Product[] = [
   {
-    id: 1,
+    id: "1",
     name: "iPhone 13",
     brand: "Apple",
     model: "iPhone 13",
@@ -59,7 +60,7 @@ const SAMPLE_PRODUCTS: Product[] = [
 ];
 
 interface Product {
-  id: number;
+  id: string;
   name: string;
   brand: string;
   model: string;
@@ -68,8 +69,7 @@ interface Product {
   description: string;
   dealerid: number;
   created_at?: string;
-
-  image?: string | null;  // ✅ Image URL returned from backend
+  image?: string | null;
 }
 
 type ProductFormData = {
@@ -79,8 +79,8 @@ type ProductFormData = {
   price: string;
   stock: string;
   description: string;
-  image: File | null;           // ✅ actual file to upload
-  imagePreview: string | null;  // ✅ preview URL (string)
+  image: File | null;
+  imagePreview: string | null;
 };
 
 const emptyFormData: ProductFormData = {
@@ -91,15 +91,17 @@ const emptyFormData: ProductFormData = {
   stock: "",
   description: "",
   image: null,
-  imagePreview: null,   // ✅ FIXED
+  imagePreview: null,
 };
 
+const LOW_STOCK_THRESHOLD = 10;
 
 const ManageProducts = () => {
   const [products, setProducts] = useState<Product[]>([]);
   const [isDialogOpen, setIsDialogOpen] = useState(false);
   const [isDeleteDialogOpen, setIsDeleteDialogOpen] = useState(false);
   const [isImportDialogOpen, setIsImportDialogOpen] = useState(false);
+  const [isBulkUpdateDialogOpen, setIsBulkUpdateDialogOpen] = useState(false);
   const [currentProduct, setCurrentProduct] = useState<Product | null>(null);
   const [formData, setFormData] = useState<ProductFormData>(emptyFormData);
   const [isEditing, setIsEditing] = useState(false);
@@ -111,6 +113,13 @@ const ManageProducts = () => {
   const [limit, setLimit] = useState(10);
   const [entriesPerPage, setEntriesPerPage] = useState("10");
   const [sortOrder, setSortProduct] = useState<"asc" | "desc">("desc");
+  const [filterType, setFilterType] = useState<"all" | "low_stock" | "out_of_stock">("all");
+  
+  // Bulk update state
+  const [bulkUpdateType, setBulkUpdateType] = useState<"price" | "stock">("price");
+  const [bulkUpdateValue, setBulkUpdateValue] = useState("");
+  const [bulkUpdateMode, setBulkUpdateMode] = useState<"set" | "increase" | "decrease">("set");
+  const [selectedProducts, setSelectedProducts] = useState<string[]>([]);
 
   useEffect(() => {
     if (!isAuthenticated) {
@@ -128,7 +137,7 @@ const ManageProducts = () => {
           `${apiUrl}/products?dealerid=${user?.id}`, 
           {
             headers: {
-              "Authorization": `Bearer ${token}`,   // ✅ required for JWT
+              "Authorization": `Bearer ${token}`,
               "Content-Type": "application/json",
             },
           }
@@ -136,8 +145,8 @@ const ManageProducts = () => {
   
         const data = await response.json();
   
-        const normalizedData: Product[] = data.map((item: any) => ({
-          id: item.id,
+        const normalizedData: Product[] = (data.products || data).map((item: any) => ({
+          id: String(item.id),
           name: item.name,
           brand: item.brand,
           model: item.model,
@@ -146,6 +155,7 @@ const ManageProducts = () => {
           description: item.description || "",
           dealerid: Number(item.dealerid),
           created_at: item.created_at,
+          image: item.image,
         }));
   
         setProducts(normalizedData);
@@ -155,9 +165,24 @@ const ManageProducts = () => {
       }
     };
   
-    fetchProducts();
-  }, []);
+    if (user?.id) fetchProducts();
+  }, [user?.id]);
   
+  // Statistics
+  const stats = useMemo(() => {
+    const totalProducts = products.length;
+    const totalValue = products.reduce((sum, p) => sum + (p.price * p.stock), 0);
+    const lowStockCount = products.filter(p => p.stock > 0 && p.stock <= LOW_STOCK_THRESHOLD).length;
+    const outOfStockCount = products.filter(p => p.stock === 0).length;
+    
+    return {
+      totalProducts,
+      totalValue,
+      lowStockCount,
+      outOfStockCount,
+    };
+  }, [products]);
+
   const handleInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const { name, value } = e.target;
     setFormData((prev) => ({
@@ -175,7 +200,6 @@ const ManageProducts = () => {
   const handleEditProduct = (product: Product) => {
     setIsEditing(true);
     setCurrentProduct(product);
-
     setFormData({
       name: product.name,
       brand: product.brand,
@@ -183,16 +207,13 @@ const ManageProducts = () => {
       price: product.price.toString(),
       stock: product.stock.toString(),
       description: product.description || "",
-      image: null, // no file selected yet
+      image: null,
       imagePreview: product.image 
-    ? `${apiUrl}/backend/public/${product.image}`
-    : null, // <-- ✅ Use DB image URL
-        });
-
+        ? `${apiUrl}/backend/public/${product.image}`
+        : null,
+    });
     setIsDialogOpen(true);
   };
-
-
 
   const handleDeleteProduct = (product: Product) => {
     setCurrentProduct(product);
@@ -208,22 +229,16 @@ const ManageProducts = () => {
           {
             method: "DELETE",
             headers: {
-              "Authorization": `Bearer ${token}`,   // ✅ required for JWT
+              "Authorization": `Bearer ${token}`,
               "Content-Type": "application/json",
             },
           }
         );
   
         const result = await response.json();
-        console.log("RESPONSE FROM SERVER:", result); // 👈 Add This
 
         if (!response.ok || (!result.success && !result.id)) {
-          console.log("Server error:", result); // 👈 Add This
           throw new Error(result.error || result.message || "Something went wrong");
-        }
-  
-        if (!response.ok || !result.success) {
-          throw new Error(result.error || "Failed to delete product");
         }
   
         const updatedProducts = products.filter((p) => p.id !== currentProduct.id);
@@ -237,96 +252,85 @@ const ManageProducts = () => {
       }
     }
   };
-  
 
-const handleFormSubmit = async (e: React.FormEvent) => {
-  e.preventDefault();
+  const handleFormSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
 
-  const { name, brand, model, price, stock, description, image } = formData;
+    const { name, brand, model, price, stock, description, image } = formData;
 
-  // ✅ Validation (same as you had before)
-  if (!name || !brand || !model || !price || !stock) {
-    toast.error("Please fill all required fields");
-    return;
-  }
-
-  const priceNum = parseFloat(price);
-  const stockNum = parseInt(stock, 10);
-
-  if (isNaN(priceNum) || priceNum <= 0) {
-    toast.error("Price must be a positive number");
-    return;
-  }
-
-  if (isNaN(stockNum) || stockNum < 0) {
-    toast.error("Stock must be a non-negative integer");
-    return;
-  }
-
-  // ✅ Use FormData instead of JSON
-  const form = new FormData();
-  form.append("name", name);
-  form.append("brand", brand);
-  form.append("model", model);
-  form.append("price", price); // keep string, backend will convert
-  form.append("stock", stock);
-  form.append("description", description);
-  form.append("dealerid", String(user.id));  // ✅ include dealerid
-
-  // ✅ Attach image if selected
-  if (image) {
-    form.append("image", image);
-  }
-
-  try {
-    const token = localStorage.getItem("token");
-
-    let response;
-
-    if (isEditing && currentProduct) {
-      response = await fetch(`${apiUrl}/products/update/${currentProduct.id}`, {
-        method: "POST",  // ✅ KEEP AS POST
-        headers: { Authorization: `Bearer ${token}` },
-        body: form,
-      });
-    } else {
-      response = await fetch(`${apiUrl}/products`, {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${token}`,
-        },
-        body: form,
-      });
+    if (!name || !brand || !model || !price || !stock) {
+      toast.error("Please fill all required fields");
+      return;
     }
 
-    const result = await response.json();
+    const priceNum = parseFloat(price);
+    const stockNum = parseInt(stock, 10);
 
-    if (!response.ok || (!result.success && !result.id)) {
-      throw new Error(result.error || "Failed to save product");
+    if (isNaN(priceNum) || priceNum <= 0) {
+      toast.error("Price must be a positive number");
+      return;
     }
 
-    toast.success(isEditing ? "Product updated successfully" : "Product added successfully");
+    if (isNaN(stockNum) || stockNum < 0) {
+      toast.error("Stock must be a non-negative integer");
+      return;
+    }
 
-    setIsDialogOpen(false);
+    const form = new FormData();
+    form.append("name", name);
+    form.append("brand", brand);
+    form.append("model", model);
+    form.append("price", price);
+    form.append("stock", stock);
+    form.append("description", description);
+    form.append("dealerid", String(user?.id));
 
-    // ✅ Refresh product list
-    window.location.reload();
+    if (image) {
+      form.append("image", image);
+    }
 
-  } catch (error) {
-    toast.error("An error occurred while saving the product.");
-  }
-};
+    try {
+      const token = localStorage.getItem("token");
+      let response;
 
- const handleImageChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-  const file = e.target.files?.[0] || null;
-  if (file) {
-    setFormData({
-      ...formData,
-      image: file,
-      imagePreview: URL.createObjectURL(file), // preview
-    });
-  }
-};
+      if (isEditing && currentProduct) {
+        response = await fetch(`${apiUrl}/products/update/${currentProduct.id}`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${token}` },
+          body: form,
+        });
+      } else {
+        response = await fetch(`${apiUrl}/products`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${token}` },
+          body: form,
+        });
+      }
+
+      const result = await response.json();
+
+      if (!response.ok || (!result.success && !result.id)) {
+        throw new Error(result.error || "Failed to save product");
+      }
+
+      toast.success(isEditing ? "Product updated successfully" : "Product added successfully");
+      setIsDialogOpen(false);
+      window.location.reload();
+    } catch (error) {
+      toast.error("An error occurred while saving the product.");
+    }
+  };
+
+  const handleImageChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0] || null;
+    if (file) {
+      setFormData({
+        ...formData,
+        image: file,
+        imagePreview: URL.createObjectURL(file),
+      });
+    }
+  };
 
   const handleImportClick = () => {
     setIsImportDialogOpen(true);
@@ -360,14 +364,14 @@ const handleFormSubmit = async (e: React.FormEvent) => {
           }
 
           return {
-            id: row.id ? Number(row.id) : undefined,
+            id: row.id ? String(row.id) : undefined,
             name: row.name,
             brand: row.brand,
             model: row.model,
             price: Number(row.price),
             stock: Number(row.stock),
             description: row.description || '',
-            dealerid: Number(user.id), // ✅ use dealer ID from auth context
+            dealerid: Number(user.id),
           };
         });
 
@@ -399,7 +403,6 @@ const handleFormSubmit = async (e: React.FormEvent) => {
     reader.readAsBinaryString(file);
   };
 
-  const totalPages = Math.ceil(products.length / limit);
   const handleExport = (type: "xlsx" | "csv") => {
     const data = products.map((p) => ({
       "Product ID": p.id,
@@ -420,9 +423,7 @@ const handleFormSubmit = async (e: React.FormEvent) => {
     XLSX.writeFile(wb, `products.${type}`);
   };
 
-
   const downloadSampleTemplate = () => {
-    // Create a sample template with column headers
     const worksheet = XLSX.utils.json_to_sheet([{
       name: 'Sample Phone',
       brand: 'Sample Brand',
@@ -434,390 +435,666 @@ const handleFormSubmit = async (e: React.FormEvent) => {
     
     const workbook = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(workbook, worksheet, 'Products');
-    
-    // Create and download the file
     XLSX.writeFile(workbook, 'product_import_template.xlsx');
   };
 
-  // Search functionality
   const handleSearchChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     setSearchQuery(e.target.value);
   };
 
-  const filteredProducts = products.filter(product => {
-    const searchTerm = searchQuery.toLowerCase();
-    return (
-      product.name.toLowerCase().includes(searchTerm) ||
-      product.brand.toLowerCase().includes(searchTerm) ||
-      product.model.toLowerCase().includes(searchTerm) ||
-      product.description?.toLowerCase().includes(searchTerm)
+  const toggleProductSelection = (productId: string) => {
+    setSelectedProducts(prev => 
+      prev.includes(productId) 
+        ? prev.filter(id => id !== productId)
+        : [...prev, productId]
     );
-  });
+  };
+
+  const selectAllProducts = () => {
+    if (selectedProducts.length === filteredProducts.length) {
+      setSelectedProducts([]);
+    } else {
+      setSelectedProducts(filteredProducts.map(p => p.id));
+    }
+  };
+
+  const handleBulkUpdate = async () => {
+    if (selectedProducts.length === 0) {
+      toast.error("Please select products to update");
+      return;
+    }
+
+    if (!bulkUpdateValue) {
+      toast.error("Please enter a value");
+      return;
+    }
+
+    const value = parseFloat(bulkUpdateValue);
+    if (isNaN(value)) {
+      toast.error("Please enter a valid number");
+      return;
+    }
+
+    try {
+      const token = localStorage.getItem("token");
+      
+      // Update each selected product
+      const updates = selectedProducts.map(async (productId) => {
+        const product = products.find(p => p.id === productId);
+        if (!product) return null;
+
+        let newValue: number;
+        if (bulkUpdateType === "price") {
+          switch (bulkUpdateMode) {
+            case "set": newValue = value; break;
+            case "increase": newValue = product.price + value; break;
+            case "decrease": newValue = Math.max(0, product.price - value); break;
+          }
+        } else {
+          switch (bulkUpdateMode) {
+            case "set": newValue = Math.floor(value); break;
+            case "increase": newValue = product.stock + Math.floor(value); break;
+            case "decrease": newValue = Math.max(0, product.stock - Math.floor(value)); break;
+          }
+        }
+
+        const form = new FormData();
+        form.append("name", product.name);
+        form.append("brand", product.brand);
+        form.append("model", product.model);
+        form.append(bulkUpdateType, String(newValue));
+        form.append(bulkUpdateType === "price" ? "stock" : "price", 
+          String(bulkUpdateType === "price" ? product.stock : product.price));
+        form.append("description", product.description || "");
+        form.append("dealerid", String(user?.id));
+
+        return fetch(`${apiUrl}/products/update/${productId}`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${token}` },
+          body: form,
+        });
+      });
+
+      await Promise.all(updates);
+      toast.success(`Updated ${selectedProducts.length} products successfully`);
+      setIsBulkUpdateDialogOpen(false);
+      setSelectedProducts([]);
+      setBulkUpdateValue("");
+      window.location.reload();
+    } catch (error) {
+      toast.error("Failed to update products");
+    }
+  };
+
+  // Filter products
+  const filteredProducts = useMemo(() => {
+    let filtered = products;
+
+    // Apply search filter
+    if (searchQuery) {
+      const searchTerm = searchQuery.toLowerCase();
+      filtered = filtered.filter(product =>
+        product.name.toLowerCase().includes(searchTerm) ||
+        product.brand.toLowerCase().includes(searchTerm) ||
+        product.model.toLowerCase().includes(searchTerm) ||
+        product.description?.toLowerCase().includes(searchTerm)
+      );
+    }
+
+    // Apply stock filter
+    switch (filterType) {
+      case "low_stock":
+        filtered = filtered.filter(p => p.stock > 0 && p.stock <= LOW_STOCK_THRESHOLD);
+        break;
+      case "out_of_stock":
+        filtered = filtered.filter(p => p.stock === 0);
+        break;
+    }
+
+    return filtered;
+  }, [products, searchQuery, filterType]);
+
+  const totalPages = Math.ceil(filteredProducts.length / limit);
+  const paginatedProducts = filteredProducts.slice((page - 1) * limit, page * limit);
+
+  const formatCurrency = (value: number) => {
+    if (value >= 100000) return `₹${(value / 100000).toFixed(1)}L`;
+    if (value >= 1000) return `₹${(value / 1000).toFixed(1)}K`;
+    return `₹${value.toLocaleString("en-IN")}`;
+  };
 
   return (
-    <div className="flex h-screen overflow-hidden">
-      <div className="w-64 fixed top-0 left-0 h-full">
+    <div className="flex h-screen overflow-hidden bg-gray-50">
+      <div className="w-64 fixed top-0 left-0 h-full z-10">
         <Sidebar />
       </div>
 
       <div className="flex-1 ml-64 flex flex-col">
         <Navbar />
-      <div className="flex-1 overflow-y-auto">
-          <div className="container mx-auto px-4 mt-4">
-          <div className="flex flex-col sm:flex-row sm:justify-between sm:items-center mb-8">
-          <div>
-            <p className="text-gray-800 text-lg ">Add, edit, or delete products</p>
-          </div>
+        <div className="flex-1 overflow-y-auto">
+          <div className="container mx-auto px-4 py-6">
+            {/* Header */}
+            <div className="flex flex-col sm:flex-row sm:justify-between sm:items-center mb-6">
+              <div>
+                <h1 className="text-2xl font-bold text-gray-900">Manage Products</h1>
+                <p className="text-gray-600 mt-1">Add, edit, or delete products</p>
+              </div>
 
-          <div className="flex flex-col sm:flex-row gap-2 w-full sm:w-auto">
-              <Button
-                onClick={handleImportClick}
-                variant="outline"
-                className="border-royal text-royal hover:bg-royal/10 w-full sm:w-auto"
-              >
-                <FileUp size={18} className="mr-2" />
-                Import Excel
-              </Button>
-              <Button
-                onClick={handleAddProduct}
-                className="bg-royal hover:bg-royal-dark w-full sm:w-auto"
-              >
-                <Plus size={18} className="mr-2" />
-                Add Product
-              </Button>
-            </div>
-          </div>
-
-
-          <div className="mb-4">
-            <Input
-              type="text"
-              placeholder="Search products..."
-              value={searchQuery}
-              onChange={handleSearchChange}
-              className="w-full md:w-1/3"
-            />
-          </div>
-        <div className="bg-white rounded-lg shadow-sm p-4 border">
-        {/* Top Controls */}
-        <div className="flex justify-between items-center mb-3 flex-wrap gap-2">
-          <div className="flex items-center gap-2">
-            <span className="text-sm text-gray-600">Show</span>
-            <Select
-              value={entriesPerPage}
-              onValueChange={(value) => {
-                setEntriesPerPage(value);
-                setPage(1);
-                if (value === "all") setLimit(products.length);
-                else setLimit(Number(value));
-              }}
-            >
-              <SelectTrigger className="w-[120px]">
-                <SelectValue placeholder="Select entries" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="10">10</SelectItem>
-                <SelectItem value="25">25</SelectItem>
-                <SelectItem value="50">50</SelectItem>
-                <SelectItem value="100">100</SelectItem>
-                <SelectItem value="all">All</SelectItem>
-              </SelectContent>
-            </Select>
-            <span className="text-sm text-gray-600">entries</span>
-          </div>
-
-          <div className="flex items-center gap-2">
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => setSortProduct(sortOrder === "asc" ? "desc" : "asc")}
-            >
-              <ArrowUpDown className="w-4 h-4 mr-1" />
-              Sort by Date {sortOrder === "asc" ? "↑" : "↓"}
-            </Button>
-
-            {user?.role === "dealer" && (
-              <div className="flex gap-2">
-                <Button variant="outline" size="sm" onClick={() => handleExport("csv")}>
-                  <Download className="w-4 h-4 mr-1" /> CSV
+              <div className="flex flex-wrap gap-2 mt-4 sm:mt-0">
+                <Button
+                  onClick={handleImportClick}
+                  variant="outline"
+                  className="border-royal text-royal hover:bg-royal/10"
+                >
+                  <FileUp size={18} className="mr-2" />
+                  Import Excel
                 </Button>
-                <Button variant="outline" size="sm" onClick={() => handleExport("xlsx")}>
-                  <Download className="w-4 h-4 mr-1" /> Excel
+                <Button
+                  onClick={handleAddProduct}
+                  className="bg-royal hover:bg-royal-dark"
+                >
+                  <Plus size={18} className="mr-2" />
+                  Add Product
                 </Button>
               </div>
-            )}
-          </div>
-        </div>
-        <div className="bg-white rounded-lg shadow overflow-hidden">
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>Name</TableHead>
-                <TableHead>Brand</TableHead>
-                <TableHead>Model</TableHead>
-                <TableHead>Price</TableHead>
-                <TableHead>Stock</TableHead>
-                <TableHead>Actions</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {filteredProducts.length > 0 ? (
-                filteredProducts.map((product) => (
-                  <TableRow key={product.id}>
-                    <TableCell>{product.name}</TableCell>
-                    <TableCell>{product.brand}</TableCell>
-                    <TableCell>{product.model}</TableCell>
-                    <TableCell>{product.price.toFixed(2)}</TableCell>
-                    <TableCell>{product.stock}</TableCell>
-                    <TableCell>
-                      <div className="flex space-x-2">
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          onClick={() => handleEditProduct(product)}
+            </div>
+
+            {/* Stats Cards */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
+              <Card>
+                <CardHeader className="pb-2">
+                  <CardTitle className="text-sm font-medium text-gray-600">
+                    Total Products
+                  </CardTitle>
+                </CardHeader>
+                <CardContent>
+                  <div className="text-2xl font-bold text-blue-600">{stats.totalProducts}</div>
+                  <p className="text-xs text-gray-500">In catalog</p>
+                </CardContent>
+              </Card>
+
+              <Card>
+                <CardHeader className="pb-2">
+                  <CardTitle className="text-sm font-medium text-gray-600">
+                    Inventory Value
+                  </CardTitle>
+                </CardHeader>
+                <CardContent>
+                  <div className="text-2xl font-bold text-green-600">
+                    {formatCurrency(stats.totalValue)}
+                  </div>
+                  <p className="text-xs text-gray-500">Total stock value</p>
+                </CardContent>
+              </Card>
+
+              <Card 
+                className={`cursor-pointer transition-all ${filterType === "low_stock" ? "ring-2 ring-yellow-500" : ""} ${stats.lowStockCount > 0 ? "border-yellow-400 border-2" : ""}`}
+                onClick={() => setFilterType(filterType === "low_stock" ? "all" : "low_stock")}
+              >
+                <CardHeader className="pb-2">
+                  <CardTitle className="text-sm font-medium text-yellow-600 flex items-center gap-2">
+                    <AlertTriangle size={16} />
+                    Low Stock Alert
+                  </CardTitle>
+                </CardHeader>
+                <CardContent>
+                  <div className="text-2xl font-bold text-yellow-600">{stats.lowStockCount}</div>
+                  <p className="text-xs text-gray-500">Below {LOW_STOCK_THRESHOLD} units</p>
+                </CardContent>
+              </Card>
+
+              <Card 
+                className={`cursor-pointer transition-all ${filterType === "out_of_stock" ? "ring-2 ring-red-500" : ""} ${stats.outOfStockCount > 0 ? "border-red-400 border-2" : ""}`}
+                onClick={() => setFilterType(filterType === "out_of_stock" ? "all" : "out_of_stock")}
+              >
+                <CardHeader className="pb-2">
+                  <CardTitle className="text-sm font-medium text-red-600 flex items-center gap-2">
+                    <Package size={16} />
+                    Out of Stock
+                  </CardTitle>
+                </CardHeader>
+                <CardContent>
+                  <div className="text-2xl font-bold text-red-600">{stats.outOfStockCount}</div>
+                  <p className="text-xs text-gray-500">Needs restocking</p>
+                </CardContent>
+              </Card>
+            </div>
+
+            {/* Search and Filter */}
+            <div className="flex flex-col sm:flex-row gap-4 mb-4">
+              <Input
+                type="text"
+                placeholder="Search products..."
+                value={searchQuery}
+                onChange={handleSearchChange}
+                className="w-full sm:w-1/3"
+              />
+              <div className="flex gap-2">
+                <Select value={filterType} onValueChange={(v) => setFilterType(v as any)}>
+                  <SelectTrigger className="w-[150px]">
+                    <SelectValue placeholder="Filter" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">All Products</SelectItem>
+                    <SelectItem value="low_stock">Low Stock</SelectItem>
+                    <SelectItem value="out_of_stock">Out of Stock</SelectItem>
+                  </SelectContent>
+                </Select>
+                {selectedProducts.length > 0 && (
+                  <Button 
+                    variant="outline" 
+                    onClick={() => setIsBulkUpdateDialogOpen(true)}
+                    className="text-blue-600 border-blue-600"
+                  >
+                    <TrendingUp size={16} className="mr-2" />
+                    Bulk Update ({selectedProducts.length})
+                  </Button>
+                )}
+              </div>
+            </div>
+
+            {/* Products Table */}
+            <Card>
+              <CardContent className="p-0">
+                <div className="p-4 border-b flex justify-between items-center flex-wrap gap-2">
+                  <div className="flex items-center gap-2">
+                    <span className="text-sm text-gray-600">Show</span>
+                    <Select
+                      value={entriesPerPage}
+                      onValueChange={(value) => {
+                        setEntriesPerPage(value);
+                        setPage(1);
+                        if (value === "all") setLimit(filteredProducts.length);
+                        else setLimit(Number(value));
+                      }}
+                    >
+                      <SelectTrigger className="w-[100px]">
+                        <SelectValue placeholder="Select" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="10">10</SelectItem>
+                        <SelectItem value="25">25</SelectItem>
+                        <SelectItem value="50">50</SelectItem>
+                        <SelectItem value="100">100</SelectItem>
+                        <SelectItem value="all">All</SelectItem>
+                      </SelectContent>
+                    </Select>
+                    <span className="text-sm text-gray-600">entries</span>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setSortProduct(sortOrder === "asc" ? "desc" : "asc")}
+                    >
+                      <ArrowUpDown className="w-4 h-4 mr-1" />
+                      Sort {sortOrder === "asc" ? "↑" : "↓"}
+                    </Button>
+                    <Button variant="outline" size="sm" onClick={() => handleExport("csv")}>
+                      <Download className="w-4 h-4 mr-1" /> CSV
+                    </Button>
+                    <Button variant="outline" size="sm" onClick={() => handleExport("xlsx")}>
+                      <Download className="w-4 h-4 mr-1" /> Excel
+                    </Button>
+                  </div>
+                </div>
+
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead className="w-12">
+                        <input
+                          type="checkbox"
+                          checked={selectedProducts.length === filteredProducts.length && filteredProducts.length > 0}
+                          onChange={selectAllProducts}
+                          className="rounded"
+                        />
+                      </TableHead>
+                      <TableHead>Name</TableHead>
+                      <TableHead>Brand</TableHead>
+                      <TableHead>Model</TableHead>
+                      <TableHead>Price</TableHead>
+                      <TableHead>Stock</TableHead>
+                      <TableHead>Actions</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {paginatedProducts.length > 0 ? (
+                      paginatedProducts.map((product) => (
+                        <TableRow 
+                          key={product.id}
+                          className={product.stock === 0 ? "bg-red-50" : product.stock <= LOW_STOCK_THRESHOLD ? "bg-yellow-50" : ""}
                         >
-                          <Pencil size={16} />
-                        </Button>
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          onClick={() => handleDeleteProduct(product)}
-                          className="text-red-500 hover:text-red-700"
-                        >
-                          <Trash2 size={16} />
-                        </Button>
+                          <TableCell>
+                            <input
+                              type="checkbox"
+                              checked={selectedProducts.includes(product.id)}
+                              onChange={() => toggleProductSelection(product.id)}
+                              className="rounded"
+                            />
+                          </TableCell>
+                          <TableCell className="font-medium">{product.name}</TableCell>
+                          <TableCell>{product.brand}</TableCell>
+                          <TableCell>{product.model}</TableCell>
+                          <TableCell>₹{product.price.toFixed(2)}</TableCell>
+                          <TableCell>
+                            <div className="flex items-center gap-2">
+                              <span>{product.stock}</span>
+                              {product.stock === 0 && (
+                                <Badge variant="destructive" className="text-xs">Out</Badge>
+                              )}
+                              {product.stock > 0 && product.stock <= LOW_STOCK_THRESHOLD && (
+                                <Badge className="bg-yellow-500 text-xs">Low</Badge>
+                              )}
+                            </div>
+                          </TableCell>
+                          <TableCell>
+                            <div className="flex space-x-2">
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                onClick={() => handleEditProduct(product)}
+                              >
+                                <Pencil size={16} />
+                              </Button>
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                onClick={() => handleDeleteProduct(product)}
+                                className="text-red-500 hover:text-red-700"
+                              >
+                                <Trash2 size={16} />
+                              </Button>
+                            </div>
+                          </TableCell>
+                        </TableRow>
+                      ))
+                    ) : (
+                      <TableRow>
+                        <TableCell colSpan={7} className="text-center py-8">
+                          <Package className="h-12 w-12 mx-auto mb-3 text-gray-300" />
+                          <p className="text-gray-500">No products found</p>
+                        </TableCell>
+                      </TableRow>
+                    )}
+                  </TableBody>
+                </Table>
+
+                {/* Pagination */}
+                <div className="p-4 border-t flex justify-between items-center text-sm text-gray-600 flex-wrap gap-2">
+                  <div>
+                    Showing {filteredProducts.length > 0 ? (page - 1) * limit + 1 : 0} to{" "}
+                    {Math.min(page * limit, filteredProducts.length)} of {filteredProducts.length} entries
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={page === 1}
+                      onClick={() => setPage(page - 1)}
+                    >
+                      <ChevronLeft className="w-4 h-4" /> Previous
+                    </Button>
+                    <span className="font-semibold">{page} / {totalPages || 1}</span>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={page >= totalPages}
+                      onClick={() => setPage(page + 1)}
+                    >
+                      Next <ChevronRight className="w-4 h-4" />
+                    </Button>
+                  </div>
+                </div>
+              </CardContent>
+            </Card>
+
+            {/* Hidden file input */}
+            <input
+              type="file"
+              ref={fileInputRef}
+              className="hidden"
+              accept=".xlsx,.xls"
+              onChange={handleFileChange}
+            />
+
+            {/* Add/Edit Product Dialog */}
+            <Dialog open={isDialogOpen} onOpenChange={setIsDialogOpen}>
+              <DialogContent className="sm:max-w-md">
+                <DialogHeader>
+                  <DialogTitle>{isEditing ? "Edit Product" : "Add New Product"}</DialogTitle>
+                </DialogHeader>
+
+                <form onSubmit={handleFormSubmit}>
+                  <div className="grid gap-4 py-4">
+                    <div className="grid grid-cols-4 items-center gap-4">
+                      <Label htmlFor="name" className="text-right">Name*</Label>
+                      <Input
+                        id="name"
+                        name="name"
+                        value={formData.name}
+                        onChange={handleInputChange}
+                        className="col-span-3"
+                        required
+                      />
+                    </div>
+
+                    <div className="grid grid-cols-4 items-center gap-4">
+                      <Label htmlFor="brand" className="text-right">Brand*</Label>
+                      <Input
+                        id="brand"
+                        name="brand"
+                        value={formData.brand}
+                        onChange={handleInputChange}
+                        className="col-span-3"
+                        required
+                      />
+                    </div>
+
+                    <div className="grid grid-cols-4 items-center gap-4">
+                      <Label htmlFor="model" className="text-right">Model*</Label>
+                      <Input
+                        id="model"
+                        name="model"
+                        value={formData.model}
+                        onChange={handleInputChange}
+                        className="col-span-3"
+                        required
+                      />
+                    </div>
+
+                    <div className="grid grid-cols-4 items-center gap-4">
+                      <Label htmlFor="price" className="text-right">Price*</Label>
+                      <Input
+                        id="price"
+                        name="price"
+                        type="number"
+                        min="0.01"
+                        step="0.01"
+                        value={formData.price}
+                        onChange={handleInputChange}
+                        className="col-span-3"
+                        required
+                      />
+                    </div>
+
+                    <div className="grid grid-cols-4 items-center gap-4">
+                      <Label htmlFor="stock" className="text-right">Stock*</Label>
+                      <Input
+                        id="stock"
+                        name="stock"
+                        type="number"
+                        min="0"
+                        step="1"
+                        value={formData.stock}
+                        onChange={handleInputChange}
+                        className="col-span-3"
+                        required
+                      />
+                    </div>
+
+                    <div className="grid grid-cols-4 items-center gap-4">
+                      <Label htmlFor="description" className="text-right">Description</Label>
+                      <Input
+                        id="description"
+                        name="description"
+                        value={formData.description}
+                        onChange={handleInputChange}
+                        className="col-span-3"
+                      />
+                    </div>
+
+                    <div className="grid grid-cols-4 items-center gap-4">
+                      <Label htmlFor="image" className="text-right">Image</Label>
+                      <Input
+                        id="image"
+                        name="image"
+                        type="file"
+                        accept="image/*"
+                        onChange={handleImageChange}
+                        className="col-span-3"
+                      />
+                    </div>
+
+                    {formData.imagePreview && (
+                      <div className="grid grid-cols-4 items-center gap-4">
+                        <div></div>
+                        <img
+                          src={formData.imagePreview}
+                          alt="Preview"
+                          className="col-span-3 h-24 w-24 object-cover rounded-md border"
+                        />
                       </div>
-                    </TableCell>
-                  </TableRow>
-                ))
-              ) : (
-                <TableRow>
-                  <TableCell colSpan={6} className="text-center py-4">
-                    No products found matching your search.
-                  </TableCell>
-                </TableRow>
-              )}
-            </TableBody>
-          </Table>
-        </div>
-        <div className="flex justify-between items-center mt-3 text-sm text-gray-600 flex-wrap gap-2">
-          <div>
-            Showing {(page - 1) * limit + 1} to{" "}
-            {Math.min(page * limit, products.length)} of {products.length} entries
-          </div>
-          <div className="flex items-center gap-2">
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={page === 1}
-              onClick={() => setPage(page - 1)}
-            >
-              <ChevronLeft className="w-4 h-4" /> Previous
-            </Button>
-            <span className="font-semibold">{page} / {totalPages || 1}</span>
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={page === totalPages}
-              onClick={() => setPage(page + 1)}
-            >
-              Next <ChevronRight className="w-4 h-4" />
-            </Button>
+                    )}
+                  </div>
+
+                  <DialogFooter>
+                    <Button type="submit" className="bg-royal hover:bg-royal-dark">
+                      {isEditing ? "Update Product" : "Add Product"}
+                    </Button>
+                  </DialogFooter>
+                </form>
+              </DialogContent>
+            </Dialog>
+
+            {/* Import Excel Dialog */}
+            <Dialog open={isImportDialogOpen} onOpenChange={setIsImportDialogOpen}>
+              <DialogContent className="sm:max-w-md">
+                <DialogHeader>
+                  <DialogTitle>Import Products from Excel</DialogTitle>
+                </DialogHeader>
+                <div className="py-6 flex flex-col items-center justify-center gap-4">
+                  <div 
+                    className="border-2 border-dashed border-gray-300 rounded-lg p-8 text-center w-full cursor-pointer hover:border-royal transition-colors" 
+                    onClick={handleFileSelect}
+                  >
+                    <Upload size={36} className="mx-auto text-gray-400 mb-2" />
+                    <p className="text-sm text-gray-600 mb-1">Click to select an Excel file</p>
+                    <p className="text-xs text-gray-400">Supports .xlsx and .xls formats</p>
+                  </div>
+                  <Button variant="outline" onClick={downloadSampleTemplate} className="mt-2">
+                    <FileUp size={18} className="mr-2" />
+                    Download Sample Template
+                  </Button>
+                  <p className="text-sm text-gray-500 text-center">
+                    <strong>Note:</strong> Required columns: name, brand, model, price, stock. Optional: description.
+                  </p>
+                </div>
+              </DialogContent>
+            </Dialog>
+
+            {/* Bulk Update Dialog */}
+            <Dialog open={isBulkUpdateDialogOpen} onOpenChange={setIsBulkUpdateDialogOpen}>
+              <DialogContent className="sm:max-w-md">
+                <DialogHeader>
+                  <DialogTitle>Bulk Update Products</DialogTitle>
+                </DialogHeader>
+                <div className="py-4 space-y-4">
+                  <p className="text-sm text-gray-600">
+                    Update {selectedProducts.length} selected product(s)
+                  </p>
+                  
+                  <div className="space-y-2">
+                    <Label>Update Type</Label>
+                    <Select value={bulkUpdateType} onValueChange={(v) => setBulkUpdateType(v as any)}>
+                      <SelectTrigger>
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="price">Price</SelectItem>
+                        <SelectItem value="stock">Stock</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+
+                  <div className="space-y-2">
+                    <Label>Update Mode</Label>
+                    <Select value={bulkUpdateMode} onValueChange={(v) => setBulkUpdateMode(v as any)}>
+                      <SelectTrigger>
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="set">Set to value</SelectItem>
+                        <SelectItem value="increase">Increase by</SelectItem>
+                        <SelectItem value="decrease">Decrease by</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+
+                  <div className="space-y-2">
+                    <Label>Value</Label>
+                    <Input
+                      type="number"
+                      placeholder={bulkUpdateType === "price" ? "Enter price" : "Enter quantity"}
+                      value={bulkUpdateValue}
+                      onChange={(e) => setBulkUpdateValue(e.target.value)}
+                      min="0"
+                      step={bulkUpdateType === "price" ? "0.01" : "1"}
+                    />
+                  </div>
+                </div>
+                <DialogFooter>
+                  <Button variant="outline" onClick={() => setIsBulkUpdateDialogOpen(false)}>
+                    Cancel
+                  </Button>
+                  <Button onClick={handleBulkUpdate} className="bg-royal hover:bg-royal-dark">
+                    Update Products
+                  </Button>
+                </DialogFooter>
+              </DialogContent>
+            </Dialog>
+
+            {/* Delete Confirmation Dialog */}
+            <Dialog open={isDeleteDialogOpen} onOpenChange={setIsDeleteDialogOpen}>
+              <DialogContent className="sm:max-w-md">
+                <DialogHeader>
+                  <DialogTitle>Delete Product</DialogTitle>
+                </DialogHeader>
+                <div className="py-4">
+                  <p>Are you sure you want to delete <strong>{currentProduct?.name}</strong>?</p>
+                  <p className="text-sm text-muted-foreground mt-2">
+                    This action cannot be undone.
+                  </p>
+                </div>
+                <DialogFooter>
+                  <Button variant="outline" onClick={() => setIsDeleteDialogOpen(false)}>
+                    Cancel
+                  </Button>
+                  <Button
+                    onClick={confirmDeleteProduct}
+                    className="bg-red-500 hover:bg-red-700 text-white"
+                  >
+                    Delete
+                  </Button>
+                </DialogFooter>
+              </DialogContent>
+            </Dialog>
           </div>
         </div>
       </div>
-
-        {/* Hidden file input for Excel import */}
-        <input
-          type="file"
-          ref={fileInputRef}
-          className="hidden"
-          accept=".xlsx,.xls"
-          onChange={handleFileChange}
-        />
-
-        {/* Add/Edit Product Dialog */}
-        <Dialog open={isDialogOpen} onOpenChange={setIsDialogOpen}>
-          <DialogContent className="sm:max-w-md">
-            <DialogHeader>
-              <DialogTitle>{isEditing ? "Edit Product" : "Add New Product"}</DialogTitle>
-            </DialogHeader>
-
-            <form onSubmit={handleFormSubmit}>
-              <div className="grid gap-4 py-4">
-
-                <div className="grid grid-cols-4 items-center gap-4">
-                  <Label htmlFor="name" className="text-right">Name*</Label>
-                  <Input
-                    id="name"
-                    name="name"
-                    value={formData.name}
-                    onChange={handleInputChange}
-                    className="col-span-3"
-                    required
-                  />
-                </div>
-
-                <div className="grid grid-cols-4 items-center gap-4">
-                  <Label htmlFor="brand" className="text-right">Brand*</Label>
-                  <Input
-                    id="brand"
-                    name="brand"
-                    value={formData.brand}
-                    onChange={handleInputChange}
-                    className="col-span-3"
-                    required
-                  />
-                </div>
-
-                <div className="grid grid-cols-4 items-center gap-4">
-                  <Label htmlFor="model" className="text-right">Model*</Label>
-                  <Input
-                    id="model"
-                    name="model"
-                    value={formData.model}
-                    onChange={handleInputChange}
-                    className="col-span-3"
-                    required
-                  />
-                </div>
-
-                <div className="grid grid-cols-4 items-center gap-4">
-                  <Label htmlFor="price" className="text-right">Price*</Label>
-                  <Input
-                    id="price"
-                    name="price"
-                    type="number"
-                    min="0.01"
-                    step="0.01"
-                    value={formData.price}
-                    onChange={handleInputChange}
-                    className="col-span-3"
-                    required
-                  />
-                </div>
-
-                <div className="grid grid-cols-4 items-center gap-4">
-                  <Label htmlFor="stock" className="text-right">Stock*</Label>
-                  <Input
-                    id="stock"
-                    name="stock"
-                    type="number"
-                    min="0"
-                    step="1"
-                    value={formData.stock}
-                    onChange={handleInputChange}
-                    className="col-span-3"
-                    required
-                  />
-                </div>
-
-                <div className="grid grid-cols-4 items-center gap-4">
-                  <Label htmlFor="description" className="text-right">Description</Label>
-                  <Input
-                    id="description"
-                    name="description"
-                    value={formData.description}
-                    onChange={handleInputChange}
-                    className="col-span-3"
-                  />
-                </div>
-
-                {/* ✅ Image Upload Field */}
-                <div className="grid grid-cols-4 items-center gap-4">
-                  <Label htmlFor="image" className="text-right">Image</Label>
-                  <Input
-                    id="image"
-                    name="image"
-                    type="file"
-                    accept="image/*"
-                    onChange={handleImageChange}
-                    className="col-span-3"
-                  />
-                </div>
-
-                {/* ✅ Show Image Preview if selected */}
-                {formData.imagePreview && (
-                  <div className="grid grid-cols-4 items-center gap-4">
-                    <div></div>
-                    <img
-                      src={formData.imagePreview}
-                      alt="Preview"
-                      className="col-span-3 h-24 w-24 object-cover rounded-md border"
-                    />
-                  </div>
-                )}
-
-              </div>
-
-              <DialogFooter>
-                <Button type="submit" className="bg-royal hover:bg-royal-dark">
-                  {isEditing ? "Update Product" : "Add Product"}
-                </Button>
-              </DialogFooter>
-            </form>
-          </DialogContent>
-        </Dialog>
-
-
-        {/* Import Excel Dialog */}
-        <Dialog open={isImportDialogOpen} onOpenChange={setIsImportDialogOpen}>
-          <DialogContent className="sm:max-w-md">
-            <DialogHeader>
-              <DialogTitle>Import Products from Excel</DialogTitle>
-            </DialogHeader>
-            <div className="py-6 flex flex-col items-center justify-center gap-4">
-              <div className="border-2 border-dashed border-gray-300 rounded-lg p-8 text-center w-full cursor-pointer" onClick={handleFileSelect}>
-                <Upload size={36} className="mx-auto text-gray-400 mb-2" />
-                <p className="text-sm text-gray-600 mb-1">Click to select an Excel file</p>
-                <p className="text-xs text-gray-400">Supports .xlsx and .xls formats</p>
-              </div>
-              <Button variant="outline" onClick={downloadSampleTemplate} className="mt-2">
-                <FileUp size={18} className="mr-2" />
-                Download Sample Template
-              </Button>
-              <div className="mt-2 w-full">
-                <p className="text-sm text-gray-500">
-                  <strong>Note:</strong> The Excel file should contain columns: name, brand, model, price, stock (required), and description (optional).
-                </p>
-              </div>
-            </div>
-          </DialogContent>
-        </Dialog>
-
-        {/* Delete Confirmation Dialog */}
-        <Dialog open={isDeleteDialogOpen} onOpenChange={setIsDeleteDialogOpen}>
-          <DialogContent className="sm:max-w-md">
-            <DialogHeader>
-              <DialogTitle>Delete Product</DialogTitle>
-            </DialogHeader>
-            <div className="py-4">
-              <p>Are you sure you want to delete {currentProduct?.name}?</p>
-              <p className="text-sm text-muted-foreground mt-2">
-                This action cannot be undone.
-              </p>
-            </div>
-            <DialogFooter>
-              <Button
-                variant="outline"
-                onClick={() => setIsDeleteDialogOpen(false)}
-              >
-                Cancel
-              </Button>
-              <Button
-                onClick={confirmDeleteProduct}
-                className="bg-red-500 hover:bg-red-700 text-white"
-              >
-                Delete
-              </Button>
-            </DialogFooter>
-          </DialogContent>
-        </Dialog>
-        </div>
-        </div>
-      
-    </div>
     </div>
   );
 };
+
 export default ManageProducts;
