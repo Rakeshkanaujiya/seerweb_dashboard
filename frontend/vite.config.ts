@@ -5,10 +5,9 @@ import { componentTagger } from "lovable-tagger";
 
 export default defineConfig(({ mode }) => ({
   server: {
-    host: "::",
-    port: 8080,
-    // 👇 Add this line
-    historyApiFallback: true,
+    host: "0.0.0.0",
+    port: 3000,
+    allowedHosts: "all",
   },
   plugins: [
     react(),
