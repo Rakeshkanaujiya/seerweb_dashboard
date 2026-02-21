@@ -22,6 +22,7 @@ import DealerStaff from "./pages/dealer/ManageStaff";
 import SalesExecutiveDashboard from "./pages/staff/SalesExecutiveDashboard";
 import TakeOrder from "./pages/dealer/TakeOrder";
 import Orders from "./pages/staff/Orders";
+import DealerOrders from "./pages/dealer/DealerOrders";
 
 const queryClient = new QueryClient();
 
