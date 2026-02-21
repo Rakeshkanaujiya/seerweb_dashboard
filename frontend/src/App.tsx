@@ -45,6 +45,7 @@ const App = () => (
               <Route path="/dealer/takeorder" element={<Layout><TakeOrder/></Layout>} />
               <Route path="/orders" element={<Layout><RetailerOrders /></Layout>} />
               <Route path="/dealer" element={<Layout><DealerDashboard /></Layout>} />
+              <Route path="/dealer/orders" element={<Layout><DealerOrders /></Layout>} />
               <Route path="/dealer/products" element={<Layout><ManageProducts /></Layout>} />
               <Route path="/admin/dealers" element={<Layout><ManageDealers /></Layout>} />
               <Route path="/dealer/retailers" element={<Layout><ManageRetailers /></Layout>} />
